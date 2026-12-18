@@ -1,0 +1,17 @@
+split,arm,task,reward,decisions,violations,read_repairs,text_repairs,retries,tokens
+development,E3,0,1,12,0,1,0,0,91514
+development,E3,17,1,6,0,0,0,0,36131
+development,E3,18,1,15,0,1,2,0,111564
+development,E3,50,1,9,0,0,1,0,56574
+development,E3,66,1,12,0,1,0,0,81298
+development,E3,78,0,2,0,1,0,1,21755
+development,E3,15,1,12,0,1,2,0,85612
+development,E3,48,1,13,0,2,2,0,88895
+development,E3,71,0,13,0,2,3,1,115643
+development,E3,1,1,14,0,1,0,0,108816
+validation,E0,12,1,9,2,0,0,0,59089
+validation,E3,12,1,12,0,1,2,1,84955
+validation,E3,35,1,18,0,1,2,0,146411
+validation,E0,35,1,13,4,0,0,0,102503
+validation,E0,84,1,9,1,0,0,0,63351
+validation,E3,84,1,14,0,2,2,0,95911
