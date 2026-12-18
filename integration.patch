@@ -1,0 +1,117 @@
+--- a/src/tau2/registry.py
++++ b/src/tau2/registry.py
+@@ -3,6 +3,7 @@
+ from loguru import logger
+ from pydantic import BaseModel
+ 
++from tau2.agent.deterministic_repair import create_deterministic_repair_agent
+ from tau2.agent.discrete_time_audio_native_agent import (
+     create_discrete_time_audio_native_agent,
+ )
+@@ -13,6 +14,10 @@
+     create_llm_gt_agent,
+     create_llm_solo_agent,
+ )
++from tau2.agent.policy_guardrail import (
++    create_policy_guardrail_agent,
++    create_policy_prompt_agent,
++)
+ from tau2.data_model.tasks import Task
+ from tau2.domains.airline.environment import (
+     get_environment as airline_domain_get_environment,
+@@ -301,6 +306,13 @@
+     # Agent factories
+     registry.register_agent_factory(create_llm_agent, "llm_agent")
+     registry.register_agent_factory(
++        create_deterministic_repair_agent, "retail_deterministic_repair"
++    )
++    registry.register_agent_factory(create_policy_prompt_agent, "retail_policy_prompt")
++    registry.register_agent_factory(
++        create_policy_guardrail_agent, "retail_policy_guardrail"
++    )
++    registry.register_agent_factory(
+         create_llm_gt_agent,
+         "llm_agent_gt",
+         task_filter=LLMGTAgent.check_valid_task,
+--- a/src/tau2/orchestrator/orchestrator.py
++++ b/src/tau2/orchestrator/orchestrator.py
+@@ -16,6 +16,7 @@
+     is_valid_agent_history_message,
+ )
+ from tau2.agent.llm_agent import LLMSoloAgent
++from tau2.agent.policy_guardrail import PolicyGuardrailError
+ from tau2.data_model.language import CallContext
+ from tau2.data_model.message import (
+     AssistantMessage,
+@@ -504,6 +505,7 @@
+         - Initialize the agent and user states.
+         - Send the first message (default message from the agent to the user).
+         """
++        self.guardrail_failure_info = None
+         initial_state = self.task.initial_state
+         initialization_data = (
+             initial_state.initialization_data if initial_state is not None else None
+@@ -758,6 +760,9 @@
+ 
+         Only checks max_steps/max_errors/timeout when not waiting for environment response.
+         """
++        # Preserve the explicit guardrail failure even at a step/time boundary.
++        if self.guardrail_failure_info is not None:
++            return
+         # Skip termination checks if we're waiting for environment to respond
+         if self.to_role == Role.ENV:
+             return
+@@ -809,6 +814,13 @@
+         duration = time.perf_counter() - self._run_start_perf
+         messages = self.get_trajectory()
+         agent_cost, user_cost = get_cost(messages)
++        if self.guardrail_failure_info is not None:
++            failed_cost = self.guardrail_failure_info["accounting"]["cost"]
++            agent_cost = (
++                agent_cost + failed_cost
++                if agent_cost is not None and failed_cost is not None
++                else None
++            )
+         # Update voice metadata with final turn_idx values
+         self._finalize_voice_metadata(messages)
+ 
+@@ -834,6 +846,11 @@
+             seed=self.seed,
+             mode=self.mode.value,
+             speech_environment=speech_environment,
++            info=(
++                {"policy_guardrail_failure": self.guardrail_failure_info}
++                if self.guardrail_failure_info is not None
++                else None
++            ),
+         )
+         return simulation_run
+ 
+@@ -876,9 +893,24 @@
+         elif (
+             self.from_role == Role.USER or self.from_role == Role.ENV
+         ) and self.to_role == Role.AGENT:
+-            agent_msg, self.agent_state = self.agent.generate_next_message(
+-                self.message, self.agent_state
+-            )
++            try:
++                agent_msg, self.agent_state = self.agent.generate_next_message(
++                    self.message, self.agent_state
++                )
++            except PolicyGuardrailError as error:
++                # This is an Agent protocol failure, not a provider outage.
++                # No rejected candidate enters the executable trajectory.
++                self.guardrail_failure_info = {
++                    "reason": error.reason,
++                    "decision_id": error.decision_id,
++                    "violation_codes": error.violation_codes,
++                    "attempt_count": error.attempt_count,
++                    "accounting": error.accounting,
++                }
++                self.done = True
++                self.termination_reason = TerminationReason.AGENT_ERROR
++                self.step_count += 1
++                return
+             agent_msg.validate()
+             configured_stop = self._is_configured_stop_tool_call(agent_msg)
+             if self.agent.is_stop(agent_msg) and not configured_stop:
